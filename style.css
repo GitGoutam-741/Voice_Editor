@@ -1,0 +1,103 @@
+/* very small transition overlay for smooth navigation */
+#page-fade {
+    position: fixed;
+    inset: 0;
+    background: #071226;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 320ms ease;
+    z-index: 9999;
+}
+
+#page-fade.visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* FOR editor.html */
+
+body {
+    background: #071226;
+    color: #ecf0f3;
+    font-family: Inter, system-ui, Arial;
+    padding: 18px;
+}
+
+.topbar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 14px;
+}
+
+#wave {
+    width: 100%;
+    height: 220px;
+    border-radius: 8px;
+    background: #061020;
+    overflow: hidden
+}
+
+.controls-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+}
+
+button {
+    background: #06b6d4;
+    color: #022;
+    border: none;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+input[type=range] {
+    width: 200px;
+}
+
+.small {
+    color: #94a3b8;
+    font-size: 0.9rem;
+    margin-left: 6px;
+}
+
+.panel {
+    margin-top: 12px;
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.fade-overlay {
+    position: fixed;
+    inset: 0;
+    background: #071226;
+    opacity: 0;
+    transition: opacity .3s;
+    z-index: 999
+}
+
+.fade-overlay.visible {
+    opacity: 1
+}
+
+.section {
+    background: rgba(255, 255, 255, 0.02);
+    padding: 10px;
+    border-radius: 8px;
+}
+
+@media (max-width:700px) {
+    #wave {
+        height: 160px
+    }
+
+    input[type=range] {
+        width: 140px
+    }
+}

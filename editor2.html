@@ -1,0 +1,509 @@
+<!doctype html>
+<html>
+
+<head>
+    <meta charset="utf-8" />
+    <title>Advanced Audio Editor</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="https://unpkg.com/modern-css-reset/dist/reset.min.css" />
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <div class="topbar">
+        <button id="backBtn">← Back</button>
+        <div class="small">Advanced Editor — zoom, edit, cut/copy/paste, fades, export</div>
+    </div>
+
+    <div id="wave" class="section"></div>
+
+    <div class="controls-row">
+        <button id="playBtn">Play</button>
+        <button id="pauseBtn">Pause</button>
+        <label class="small">Zoom: <input id="zoom" type="range" min="50" max="1000" value="200"></label>
+        <label class="small">Selection actions:</label>
+        <button id="copyBtn">Copy</button>
+        <button id="cutBtn">Cut</button>
+        <button id="pasteBtn">Paste</button>
+        <button id="trimBtn">Trim (keep region)</button>
+        <button id="splitBtn">Split</button>
+        <button id="fadeInBtn">Fade In</button>
+        <button id="fadeOutBtn">Fade Out</button>
+        <button id="exportBtn">Export WAV (selection)</button>
+    </div>
+
+    <div class="panel">
+        <div><button id="addTrackBtn">Add Track (duplicate)</button> <span class="small">Use to create multiple tracks
+                from same file</span></div>
+        <div style="margin-left:10px"><button id="mixDownBtn">Mixdown & Export</button></div>
+    </div>
+
+    <div id="status" class="small" style="margin-top:10px"></div>
+
+    <div class="fade-overlay" id="fade"></div>
+
+    <!-- WaveSurfer v7 UMD + regions plugin -->
+    <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
+    <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
+
+    <script>
+        /* ---------- IndexedDB helper (same as main) ---------- */
+        function openDb() {
+            return new Promise((res, rej) => {
+                const r = indexedDB.open('mini-audio-db', 1);
+                r.onupgradeneeded = () => {
+                    r.result.createObjectStore('files');
+                    r.result.createObjectStore('clipboard');
+                };
+                r.onsuccess = () => res(r.result);
+                r.onerror = () => rej(r.error);
+            });
+        }
+        async function idbPut(store, key, val) {
+            const db = await openDb();
+            return new Promise((res, rej) => {
+                const tx = db.transaction(store, 'readwrite');
+                tx.objectStore(store).put(val, key);
+                tx.oncomplete = () => res();
+                tx.onerror = () => rej(tx.error);
+            });
+        }
+        async function idbGet(store, key) {
+            const db = await openDb();
+            return new Promise((res, rej) => {
+                const tx = db.transaction(store, 'readonly');
+                const rq = tx.objectStore(store).get(key);
+                rq.onsuccess = () => res(rq.result);
+                rq.onerror = () => rej(rq.error);
+            });
+        }
+
+        /* ---------- Globals ---------- */
+        let wavesurfer = null;
+        let audioCtx = null;
+        let currentAudioBuffer = null; // original buffer for edits
+        let tracks = []; // hold multiple track buffers (Float32Array arrays or AudioBuffer)
+        let clipboardBuffer = null;
+
+        const status = id('status');
+
+        function id(s) { return document.getElementById(s); }
+
+        /* ---------- load audio from IndexedDB (files/current) ---------- */
+        async function loadCurrentFromDB() {
+            const arr = await idbGet('files', 'current'); // stored as ArrayBuffer
+            if (!arr) {
+                status.textContent = 'No file found in editor. Go back and upload on main page.';
+                return;
+            }
+            // restore metadata too if available
+            const meta = await idbGet('files', 'current.meta');
+            const blob = new Blob([arr], { type: (meta && meta.type) || 'audio/*' });
+            const url = URL.createObjectURL(blob);
+            await initWave(url);
+            // also decode to AudioBuffer for edits
+            // audioCtx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext) ? new (window.AudioContext || window.webkitAudioContext)() : null;
+            // if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            // const arrayBuf = arr;
+            // currentAudioBuffer = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+            // tracks = [currentAudioBuffer]; // initial single track
+
+            // create realtime AudioContext for decoding + editing
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+            const arrayBuf = arr;
+
+            try {
+                currentAudioBuffer = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+            } catch (e) {
+                // fallback for older browsers
+                currentAudioBuffer = await new Promise((res, rej) =>
+                    audioCtx.decodeAudioData(arrayBuf.slice(0), res, rej)
+                );
+            }
+
+            tracks = [currentAudioBuffer]; // initial single track
+            status.textContent = "Loaded audio for editing.";
+
+        }
+
+        /* ---------- init WaveSurfer with regions plugin ---------- */
+        async function initWave(url) {
+            // create wavesurfer instance
+            wavesurfer = WaveSurfer.create({
+                container: '#wave',
+                waveColor: '#2b6cb0',
+                progressColor: '#06b6d4',
+                height: 220,
+                responsive: true,
+                normalize: true,
+                plugins: [
+                    WaveSurfer.Regions.create({})
+                ]
+            });
+
+            wavesurfer.load(url);
+
+            wavesurfer.on('ready', () => {
+                status.textContent = 'Loaded waveform — duration: ' + wavesurfer.getDuration().toFixed(2) + ' s';
+            });
+
+            // keep only one region at a time and update UI
+            wavesurfer.on('region-created', (r) => {
+                // remove other regions (regions.list is an object map — convert to array first)
+                Object.values(wavesurfer.regions.list || {}).forEach(reg => { if (reg.id !== r.id) reg.remove(); });
+                updateSelectionInfo(r);
+                r.on('update-end', () => updateSelectionInfo(r));
+                r.on('remove', () => updateSelectionInfo(null));
+            });
+
+        }
+
+        function updateSelectionInfo(r) {
+            if (!r) status.textContent = 'No region selected';
+            else status.textContent = `Region: ${r.start.toFixed(2)} - ${r.end.toFixed(2)} (${(r.end - r.start).toFixed(2)}s)`;
+        }
+
+        /* ---------- play/pause ---------- */
+        id('playBtn').addEventListener('click', async () => {
+            if (!wavesurfer) return;
+            // resume AudioContext if suspended
+            try { if (wavesurfer.backend && wavesurfer.backend.ac && wavesurfer.backend.ac.state === 'suspended') await wavesurfer.backend.ac.resume(); } catch (e) { }
+            wavesurfer.play();
+        });
+        id('pauseBtn').addEventListener('click', () => { if (wavesurfer) wavesurfer.pause(); });
+
+        /* ---------- zoom control ---------- */
+        id('zoom').addEventListener('input', (e) => {
+            const pxPerSec = Number(e.target.value);
+            if (wavesurfer && wavesurfer.zoom) wavesurfer.zoom(pxPerSec);
+        });
+
+        /* ---------- selection helpers ---------- */
+        function getSelectedRegion() {
+            if (!wavesurfer) return null;
+            const regs = Object.values(wavesurfer.regions.list || {});
+            return regs.length ? regs[0] : null;
+        }
+
+        /* ---------- editing operations (cut/copy/paste/trim/split) ---------- */
+
+        // utility: extract region from AudioBuffer into new AudioBuffer
+        async function extractRegionBuffer(audioBuffer, start, end) {
+            const sr = audioBuffer.sampleRate;
+            const s = Math.floor(start * sr);
+            const e = Math.floor(end * sr);
+            const len = Math.max(1, e - s);
+            const nb = new AudioBuffer({ length: len, numberOfChannels: audioBuffer.numberOfChannels, sampleRate: sr });
+            for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+                const data = audioBuffer.getChannelData(ch).subarray(s, e);
+                nb.copyToChannel(data, ch, 0);
+            }
+            return nb;
+        }
+
+        // copy: save region to IDB 'clipboard' store
+        id('copyBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select a region to copy.');
+            const buf = await extractRegionBuffer(currentAudioBuffer, r.start, r.end);
+            // convert to ArrayBuffer raw floats for storage (we'll store PCM Float32 interleaved)
+            const stored = audioBufferToInterleavedFloat32(buf);
+            await idbPut('clipboard', 'data', stored);
+            status.textContent = 'Copied selection to clipboard.';
+        });
+
+        // cut: copy then remove the region from currentAudioBuffer
+        id('cutBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select a region to cut.');
+            // copy first
+            const buf = await extractRegionBuffer(currentAudioBuffer, r.start, r.end);
+            await idbPut('clipboard', 'data', audioBufferToInterleavedFloat32(buf));
+            // remove region (create new buffer excluding that segment)
+            currentAudioBuffer = removeSegmentFromBuffer(currentAudioBuffer, r.start, r.end);
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Cut and removed region.';
+        });
+
+        // paste: insert clipboard at region start or current playhead
+        id('pasteBtn').addEventListener('click', async () => {
+            const c = await idbGet('clipboard', 'data');
+            if (!c) return alert('Clipboard empty. Copy something first.');
+            const insertBuf = audioInterleavedFloat32ToAudioBuffer(c, currentAudioBuffer.sampleRate, currentAudioBuffer.numberOfChannels);
+            // insert at region start if region exists otherwise at 0
+            const r = getSelectedRegion();
+            const insertPos = r ? r.start : 0;
+            currentAudioBuffer = insertBufferAt(currentAudioBuffer, insertBuf, insertPos);
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Pasted clipboard at ' + insertPos.toFixed(2) + 's';
+        });
+
+        // trim: keep only region
+        id('trimBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select a region to trim to.');
+            currentAudioBuffer = await extractRegionBuffer(currentAudioBuffer, r.start, r.end);
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Trimmed to selection.';
+        });
+
+        // split: split at region start into two — here we keep left half as current
+        id('splitBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select a region to split.');
+            const splitAt = r.start;
+            const left = await extractRegionBuffer(currentAudioBuffer, 0, splitAt);
+            const right = await extractRegionBuffer(currentAudioBuffer, splitAt, currentAudioBuffer.duration);
+            // overwrite currentAudioBuffer with left; add right as new track
+            currentAudioBuffer = left;
+            tracks.push(right);
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Split at ' + splitAt.toFixed(2) + 's; right half added as new track.';
+        });
+
+        /* ---------- fades (simple sample multiply) ---------- */
+        id('fadeInBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select region to fade in.');
+            applyFadeToRegion(currentAudioBuffer, r.start, r.end, 'in');
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Applied fade in to region.';
+        });
+        id('fadeOutBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            if (!r) return alert('Select region to fade out.');
+            applyFadeToRegion(currentAudioBuffer, r.start, r.end, 'out');
+            await updateWaveFromBuffer(currentAudioBuffer);
+            status.textContent = 'Applied fade out to region.';
+        });
+
+        /* ---------- export selected region to WAV ---------- */
+        id('exportBtn').addEventListener('click', async () => {
+            const r = getSelectedRegion();
+            let buf;
+            if (r) buf = await extractRegionBuffer(currentAudioBuffer, r.start, r.end);
+            else buf = currentAudioBuffer;
+            const wav = audioBufferToWavBlob(buf);
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(wav);
+            a.download = 'edited_selection.wav';
+            a.click();
+            status.textContent = 'Export started.';
+        });
+
+        /* ---------- add track (duplicate current file) ---------- */
+        id('addTrackBtn').addEventListener('click', async () => {
+            tracks.push(currentAudioBuffer);
+            status.textContent = 'Added duplicate track. Tracks: ' + tracks.length;
+        });
+
+        /* ---------- mixdown export (simple mixing of track sample values) ---------- */
+        id('mixDownBtn').addEventListener('click', async () => {
+            if (!tracks.length) return alert('No tracks to mix.');
+            // mix tracks (simple average sum)
+            const sr = tracks[0].sampleRate;
+            const length = Math.max(...tracks.map(t => t.length));
+            const numChannels = tracks[0].numberOfChannels;
+            const out = new AudioBuffer({ length, numberOfChannels: numChannels, sampleRate: sr });
+            for (let ch = 0; ch < numChannels; ch++) {
+                const outData = out.getChannelData(ch);
+                for (let i = 0; i < length; i++) {
+                    let s = 0;
+                    for (let t of tracks) {
+                        const chData = t.getChannelData(ch);
+                        if (i < chData.length) s += chData[i];
+                    }
+                    // normalize by number of tracks to avoid clipping
+                    outData[i] = s / tracks.length;
+                }
+            }
+            const wav = audioBufferToWavBlob(out);
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(wav);
+            a.download = 'mixdown.wav';
+            a.click();
+            status.textContent = 'Mixdown exported.';
+        });
+
+        /* ---------- helper: update wavesurfer display from AudioBuffer ---------- */
+        async function updateWaveFromBuffer(buf) {
+            // create a blob URL and load into wavesurfer
+            const channels = buf.numberOfChannels;
+            const length = buf.length * channels * 4; // float32 size hint
+            // encode as WAV to load into wavesurfer easily (wavesurfer supports blob URL)
+            const wavBlob = audioBufferToWavBlob(buf);
+            const url = URL.createObjectURL(wavBlob);
+            wavesurfer.load(url);
+            // update currentAudioBuffer reference
+            currentAudioBuffer = buf;
+            // store back to IDB so two pages see same data if needed
+            const ab = await audioBufferToArrayBuffer(buf);
+            await idbPut('files', 'current', ab);
+        }
+
+        /* ---------- low-level helpers (audio conversions) ---------- */
+
+        // convert AudioBuffer -> WAV Blob (16-bit PCM)
+        function audioBufferToWavBlob(audioBuffer) {
+            const numChannels = audioBuffer.numberOfChannels;
+            const sampleRate = audioBuffer.sampleRate;
+            const length = audioBuffer.length * numChannels * 2 + 44;
+            const buffer = new ArrayBuffer(length);
+            const view = new DataView(buffer);
+            function writeString(view, offset, string) {
+                for (let i = 0; i < string.length; i++) view.setUint8(offset + i, string.charCodeAt(i));
+            }
+            writeString(view, 0, 'RIFF');
+            view.setUint32(4, 36 + audioBuffer.length * numChannels * 2, true);
+            writeString(view, 8, 'WAVE');
+            writeString(view, 12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, numChannels, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * numChannels * 2, true);
+            view.setUint16(32, numChannels * 2, true);
+            view.setUint16(34, 16, true);
+            writeString(view, 36, 'data');
+            view.setUint32(40, audioBuffer.length * numChannels * 2, true);
+            let offset = 44;
+            for (let i = 0; i < audioBuffer.length; i++) {
+                for (let ch = 0; ch < numChannels; ch++) {
+                    let s = Math.max(-1, Math.min(1, audioBuffer.getChannelData(ch)[i] || 0));
+                    s = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    view.setInt16(offset, s, true);
+                    offset += 2;
+                }
+            }
+            return new Blob([view], { type: 'audio/wav' });
+        }
+
+        // convert AudioBuffer -> ArrayBuffer (Float32 interleaved) for IDB saving
+        async function audioBufferToArrayBuffer(audioBuffer) {
+            const numChannels = audioBuffer.numberOfChannels;
+            const len = audioBuffer.length;
+            // store as Float32 interleaved: channel0[0], channel1[0], ...
+            const out = new Float32Array(len * numChannels);
+            for (let i = 0; i < len; i++) {
+                for (let ch = 0; ch < numChannels; ch++) {
+                    out[i * numChannels + ch] = audioBuffer.getChannelData(ch)[i] || 0;
+                }
+            }
+            return out.buffer;
+        }
+
+        // convert ArrayBuffer of floats (interleaved) back to AudioBuffer
+        function audioInterleavedFloat32ToAudioBuffer(arrayBuffer, sampleRate, numChannels) {
+            const floats = new Float32Array(arrayBuffer);
+            const frameCount = floats.length / numChannels;
+            const out = new AudioBuffer({ length: frameCount, numberOfChannels: numChannels, sampleRate });
+            for (let ch = 0; ch < numChannels; ch++) {
+                const chData = out.getChannelData(ch);
+                for (let i = 0; i < frameCount; i++) {
+                    chData[i] = floats[i * numChannels + ch];
+                }
+            }
+            return out;
+        }
+
+        // convert AudioBuffer -> interleaved Float32 for clipboard
+        function audioBufferToInterleavedFloat32(audioBuffer) {
+            const numChannels = audioBuffer.numberOfChannels;
+            const len = audioBuffer.length;
+            const out = new Float32Array(len * numChannels);
+            for (let i = 0; i < len; i++) {
+                for (let ch = 0; ch < numChannels; ch++) out[i * numChannels + ch] = audioBuffer.getChannelData(ch)[i] || 0;
+            }
+            return out.buffer;
+        }
+
+        // take interleaved float ArrayBuffer and produce AudioBuffer (assumes same channels/sr)
+        function audioInterleavedFloat32ToAudioBuffer(arrayBuffer, sampleRate, numChannels) {
+            // duplicate function name above intentionally - reuse sampleRate and numChannels from currentAudioBuffer
+            const floats = new Float32Array(arrayBuffer);
+            const frameCount = floats.length / numChannels;
+            const out = new AudioBuffer({ length: frameCount, numberOfChannels: numChannels, sampleRate });
+            for (let ch = 0; ch < numChannels; ch++) {
+                const chData = out.getChannelData(ch);
+                for (let i = 0; i < frameCount; i++) {
+                    chData[i] = floats[i * numChannels + ch];
+                }
+            }
+            return out;
+        }
+
+        // remove segment from audio buffer (returns new AudioBuffer)
+        function removeSegmentFromBuffer(audioBuffer, start, end) {
+            const sr = audioBuffer.sampleRate;
+            const s = Math.floor(start * sr);
+            const e = Math.floor(end * sr);
+            const leftLen = s;
+            const rightLen = audioBuffer.length - e;
+            const newLen = leftLen + rightLen;
+            const out = new AudioBuffer({ length: newLen, numberOfChannels: audioBuffer.numberOfChannels, sampleRate: sr });
+            for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+                const outCh = out.getChannelData(ch);
+                const srcCh = audioBuffer.getChannelData(ch);
+                // left
+                outCh.set(srcCh.subarray(0, s), 0);
+                // right
+                outCh.set(srcCh.subarray(e), leftLen);
+            }
+            return out;
+        }
+
+        // insert buffer insertBuf into baseBuf at time insertPos seconds
+        function insertBufferAt(baseBuf, insertBuf, insertPos) {
+            const sr = baseBuf.sampleRate;
+            const insertSample = Math.floor(insertPos * sr);
+            const newLen = baseBuf.length + insertBuf.length;
+            const out = new AudioBuffer({ length: newLen, numberOfChannels: baseBuf.numberOfChannels, sampleRate: sr });
+            for (let ch = 0; ch < baseBuf.numberOfChannels; ch++) {
+                const outCh = out.getChannelData(ch);
+                const baseCh = baseBuf.getChannelData(ch);
+                const insCh = insertBuf.getChannelData(ch);
+                // before
+                outCh.set(baseCh.subarray(0, insertSample), 0);
+                // insert
+                outCh.set(insCh, insertSample);
+                // after
+                outCh.set(baseCh.subarray(insertSample), insertSample + insCh.length);
+            }
+            return out;
+        }
+
+        // apply linear fade over region (in place)
+        function applyFadeToRegion(audioBuffer, start, end, type = 'in') {
+            const sr = audioBuffer.sampleRate;
+            const s = Math.floor(start * sr);
+            const e = Math.floor(end * sr);
+            const len = Math.max(1, e - s);
+            for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+                const data = audioBuffer.getChannelData(ch);
+                for (let i = 0; i < len; i++) {
+                    const t = i / (len - 1);
+                    const gain = (type === 'in') ? t : (1 - t);
+                    data[s + i] *= gain;
+                }
+            }
+        }
+
+        /* ---------- start: load file and init ---------- */
+        (async () => {
+            id('status').textContent = 'Loading file from browser storage...';
+            await loadCurrentFromDB();
+        })();
+
+        /* ---------- back button goes back to index.html (smooth fade) ---------- */
+        id('backBtn').addEventListener('click', () => {
+            const f = id('fade');
+            f.classList.add('visible');
+            setTimeout(() => location.href = 'index.html', 240);
+        });
+
+    </script>
+</body>
+
+</html>

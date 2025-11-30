@@ -1,0 +1,325 @@
+:root {
+    --bg: #0f1724;
+    --card: #0b1220;
+    --accent: #06b6d4;
+    --muted: #94a3b8;
+    --white: #ecf0f3;
+
+    /* scale factors for responsive sizing */
+    --space-xs: 8px;
+    --space-sm: 12px;
+    --space-md: 20px;
+    --space-lg: 28px;
+    --radius: 12px;
+}
+
+/* ---------- Base / Fluid typography ---------- */
+* {
+    box-sizing: border-box
+}
+
+html {
+    font-size: 16px;
+    /* prefer fluid type: between 14px and 18px depending on viewport */
+    font-size: clamp(14px, 1.2vw + 0.8rem, 18px);
+}
+
+body {
+    font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: linear-gradient(180deg, #071226 0%, #d35211 100%);
+    color: var(--white);
+    margin: 0;
+    padding: clamp(12px, 2vw, 40px);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* ---------- Container ---------- */
+.container {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: clamp(12px, 2.2vw, 28px);
+    background: linear-gradient(180deg, rgba(1, 91, 13, 0.988), rgba(73, 7, 7, 0.879));
+    border-radius: var(--radius);
+    box-shadow: 0 10px 30px rgba(2, 6, 23, 0.7);
+}
+
+/* ---------- Headings & text ---------- */
+h1 {
+    margin: 0 0 8px;
+    font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+    line-height: 1.1;
+}
+
+p.lead {
+    margin: 0 0 18px;
+    color: var(--muted);
+    font-size: clamp(.9rem, 1.0vw, 1rem);
+}
+
+/* ---------- Layout: rows / cols ---------- */
+.row {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    align-items: flex-start;
+}
+
+.col {
+    flex: 1 1 240px;
+    min-width: 240px;
+}
+
+/* ---------- Form elements ---------- */
+label {
+    display: block;
+    font-size: .85rem;
+    color: var(--muted);
+    margin-bottom: 6px;
+}
+
+input[type=file] {
+    color: var(--muted);
+}
+
+/* ---------- Controls grid ---------- */
+.controls {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+    margin-top: 12px;
+}
+
+/* smaller control card */
+.control {
+    background: rgba(255, 255, 255, 0.104);
+    padding: 12px;
+    border-radius: 8px;
+}
+
+/* ranges and buttons */
+.range {
+    width: 100%
+}
+
+button {
+    background: var(--accent);
+    color: #022;
+    border: none;
+    padding: 10px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+button.ghost {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    color: var(--white);
+}
+
+.small {
+    font-size: .82rem;
+    color: var(--muted)
+}
+
+/* waveform card */
+.wavecard {
+    background: #061020;
+    padding: 12px;
+    border-radius: 8px;
+    margin-top: 12px;
+}
+
+#wave {
+    height: 140px;
+    /* default waveform height for larger screens */
+    width: 100%;
+}
+
+/* row buttons and status */
+.flex-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap
+}
+
+.status {
+    font-size: .9rem;
+    color: var(--muted);
+    margin-top: 8px
+}
+
+.note {
+    font-size: .82rem;
+    color: var(--muted);
+    margin-top: 10px
+}
+
+/* ---------- Small tweaks for touch targets ---------- */
+input[type="range"] {
+    appearance: none;
+    /*If the underline annoys you, you can add the non-prefixed version too:*/
+    touch-action: none;
+    -webkit-appearance: none;
+    height: 28px
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent)
+}
+
+/* ---------- Responsive breakpoints ---------- */
+
+/* Small phones (<= 480px) */
+@media (max-width: 480px) {
+    .container {
+        padding: 14px;
+        border-radius: 10px;
+    }
+
+    .row {
+        gap: 10px;
+    }
+
+    .controls {
+        grid-template-columns: 1fr;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    /* stack controls */
+    .col {
+        min-width: 100%;
+        flex-basis: 100%;
+    }
+
+    h1 {
+        font-size: 1.05rem;
+    }
+
+    #wave {
+        height: 110px;
+    }
+
+    button {
+        padding: 9px 12px;
+        font-size: .95rem;
+    }
+
+    .flex-row {
+        gap: 6px;
+    }
+
+    label {
+        font-size: 1rem;
+        font-weight: 544;
+        color: #04cdf5;
+    }
+
+    .control {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 10px
+    }
+}
+
+/* Phones / Small tablets (≤ 768px) */
+@media (max-width: 768px) {
+    .container {
+        max-width: 720px;
+    }
+
+    .controls {
+        grid-template-columns: 1fr;
+    }
+
+    .wavecard {
+        padding: 10px;
+    }
+
+    #wave {
+        height: 120px;
+    }
+}
+
+/* Tablets and small laptops (≤ 1024px) */
+@media (max-width: 1024px) {
+    .container {
+        max-width: 920px;
+        padding: 18px;
+    }
+
+    .controls {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+    }
+
+    #wave {
+        height: 130px;
+    }
+}
+
+/* Large screens / monitors (≥ 1400px) */
+@media (min-width: 1400px) {
+    .container {
+        max-width: 1280px;
+        padding: 32px;
+        border-radius: 16px;
+    }
+
+    h1 {
+        font-size: 1.4rem;
+    }
+
+    p.lead {
+        font-size: 1.05rem;
+    }
+
+    .controls {
+        grid-template-columns: repeat(2, minmax(220px, 1fr));
+        gap: 16px;
+    }
+
+    #wave {
+        height: 180px;
+    }
+
+    .control {
+        padding: 16px;
+        border-radius: 12px;
+    }
+}
+
+/* ---------- Accessibility / focus ---------- */
+button:focus,
+input:focus,
+select:focus {
+    outline: 3px solid rgba(6, 182, 212, 0.12);
+    outline-offset: 2px;
+}
+
+/* Ensure waveform container doesn't overflow on tiny screens */
+#wave,
+.wavecard {
+    max-width: 100%;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+/* Utility small spacing helpers */
+.mt-8 {
+    margin-top: 8px
+}
+
+.mt-12 {
+    margin-top: 12px
+}

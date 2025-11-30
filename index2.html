@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Mini Audio Editor — Upload • Edit • Preview • Download (WAV)</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="Rstyle.css">
+    <link rel="stylesheet" href="style.css">
+
+</head>
+
+<body>
+    <div class="container">
+        <h1>Mini Audio Editor — Upload • Edit • Preview • Download</h1>
+        <p class="lead">Upload an audio file, tweak pitch/speed/EQ/reverb/trim, preview and download high-quality WAV.
+            All processing happens in your browser — no files leave your machine.</p>
+
+        <div class="row">
+            <div class="col">
+                <label>Upload audio file (wav / mp3 / ogg)</label>
+                <input id="fileInput" type="file" accept="audio/*" />
+                <div class="wavecard">
+                    <div id="wave"></div>
+                    <div id="region-info" class="small" style="margin-top:8px">No region selected — full file will be
+                        processed.</div>
+                </div>
+
+                <div class="status" id="status">No file loaded.</div>
+
+                <div style="margin-top:12px" class="flex-row">
+                    <button id="playRaw" class="ghost">Play Original</button>
+                    <button id="stopBtn" class="ghost">Stop</button>
+                    <button id="playProcessed" class="">Play Processed</button>
+                    <button id="downloadBtn" class="">Process & Download WAV</button>
+                </div>
+
+                <div class="note">Tip: select a region on the waveform (click-drag) to trim. Use SHIFT+drag to create
+                    region, double-click region to remove.</div>
+            </div>
+
+            <div class="col">
+                <div class="controls">
+                    <div class="control">
+                        <label>Pitch (semitones) — negative = deeper, positive = higher</label>
+                        <input id="pitch" class="range" type="range" min="-12" max="12" value="-3" step="1">
+                        <div class="small" id="pitchVal">-3 semitones</div>
+                        <label class="small" style="margin-top:6px">Method</label>
+                        <select id="pitchMethod" style="width:100%; padding:8px; border-radius:6px">
+                            <option value="playback">Playback Rate (high fidelity, changes duration)</option>
+                            <option value="granular">Granular (preserve duration, may introduce artifacts)</option>
+                        </select>
+                    </div>
+
+                    <div class="control">
+                        <label>Speed / Tempo</label>
+                        <input id="speed" class="range" type="range" min="0.5" max="2.0" value="1.0" step="0.01">
+                        <div class="small" id="speedVal">1.00×</div>
+
+                        <label style="margin-top:8px">Gain (dB)</label>
+                        <input id="gain" class="range" type="range" min="-24" max="24" value="0" step="0.5">
+                        <div class="small" id="gainVal">0 dB</div>
+                    </div>
+
+                    <div class="control">
+                        <label>Bass (low shelf)</label>
+                        <input id="bass" class="range" type="range" min="-12" max="12" value="0" step="0.5">
+                        <div class="small" id="bassVal">0 dB</div>
+
+                        <label style="margin-top:8px">Treble (high shelf)</label>
+                        <input id="treble" class="range" type="range" min="-12" max="12" value="0" step="0.5">
+                        <div class="small" id="trebleVal">0 dB</div>
+                    </div>
+
+                    <div class="control">
+                        <label>Reverb (wet)</label>
+                        <input id="reverb" class="range" type="range" min="0" max="1" value="0.12" step="0.01">
+                        <div class="small" id="reverbVal">0.12</div>
+
+                        <label style="margin-top:8px">Reverb length (ms)</label>
+                        <input id="reverbLen" class="range" type="range" min="100" max="4000" value="900" step="50">
+                        <div class="small" id="reverbLenVal">900 ms</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="note" style="margin-top:16px">
+            <strong>Notes:</strong> The granular pitch method tries to preserve duration; it may add artifacts for large
+            pitch shifts. Playback-rate pitch is cleaner but changes duration. Use moderate settings for best results.
+        </div>
+
+
+        <!-- ADVANCED EDITING -->
+        <!-- <input id="fileInputAdvanced" type="file" accept="audio/*" /> -->
+        <button id="advancedBtn">Advanced Edit</button>
+        <div id="page-fade"></div>
+        <!-- ADVANCED EDITING -->
+    </div>
+
+    <!-- Wavesurfer core (v7 UMD) -->
+    <script src="https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.min.js"></script>
+
+    <!-- Regions plugin (v7 UMD) -->
+    <script src="https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.min.js"></script>
+
+    <script>
+        /* -----------------------------
+           Utility & global variables
+           ----------------------------- */
+        let wavesurfer = null;
+        let audioBuffer = null; // original decoded AudioBuffer
+        let audioContext = null; // Offline / Realtime AudioContext
+        let region = null; // region object for trimming
+        let playingSource = null;
+        let processedBufferCache = null; // store last processed buffer for quick play/download
+
+
+        /* -----------------------------
+           File upload & decode
+           ----------------------------- */
+        const fileInput = document.getElementById('fileInput');
+        fileInput.addEventListener('change', async (ev) => {
+            const f = ev.target.files && ev.target.files[0];
+            if (!f) return;
+            document.getElementById('status').textContent = 'Loading file...';
+            const arrayBuffer = await f.arrayBuffer();
+            // create a realtime AudioContext for playback
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            try {
+                audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0));
+            } catch (e) {
+                // some browsers require decodeAudioData as Promise wrapper
+                audioBuffer = await new Promise((res, rej) => audioContext.decodeAudioData(arrayBuffer.slice(0), res, rej));
+            }
+
+
+            // load into wavesurfer (use blob)
+            // const blob = new Blob([arrayBuffer], { type: f.type || 'audio/*' });
+            // const url = URL.createObjectURL(blob);
+            // wavesurfer.load(url);
+
+            const blob = new Blob([arrayBuffer], { type: f.type || 'audio/*' });
+            const url = URL.createObjectURL(blob);
+            // revoke previous URL if stored (optional): if (window._lastBlobURL) URL.revokeObjectURL(window._lastBlobURL);
+            window._lastBlobURL = url;
+            wavesurfer.load(url);
+            // you may revoke later after wavesurfer has loaded the audio: wavesurfer.on('ready', () => { URL.revokeObjectURL(url); });
+
+        });
+
+
+
+        /* -----------------------------
+           UI bindings for controls
+           ----------------------------- */
+        function $(id) { return document.getElementById(id); }
+        const pitch = $('pitch'), pitchVal = $('pitchVal'), pitchMethod = $('pitchMethod');
+        const speed = $('speed'), speedVal = $('speedVal');
+        const gain = $('gain'), gainVal = $('gainVal');
+        const bass = $('bass'), bassVal = $('bassVal');
+        const treble = $('treble'), trebleVal = $('trebleVal');
+        const reverb = $('reverb'), reverbVal = $('reverbVal');
+        const reverbLen = $('reverbLen'), reverbLenVal = $('reverbLenVal');
+
+        pitch.addEventListener('input', () => pitchVal.textContent = pitch.value + ' semitones');
+        speed.addEventListener('input', () => speedVal.textContent = Number(speed.value).toFixed(2) + '×');
+        gain.addEventListener('input', () => gainVal.textContent = gain.value + ' dB');
+        bass.addEventListener('input', () => bassVal.textContent = bass.value + ' dB');
+        treble.addEventListener('input', () => trebleVal.textContent = treble.value + ' dB');
+        reverb.addEventListener('input', () => reverbVal.textContent = Number(reverb.value).toFixed(2));
+        reverbLen.addEventListener('input', () => reverbLenVal.textContent = reverbLen.value + ' ms');
+
+        /* -----------------------------
+           Region info helper
+           ----------------------------- */
+        function updateRegionInfo() {
+            if (!wavesurfer) return;
+            const info = $('region-info');
+            if (region) {
+                info.textContent = `Region: ${region.start.toFixed(2)} s — ${region.end.toFixed(2)} s(${(region.end - region.start).toFixed(2)}s)`;
+            } else {
+                info.textContent = 'No region selected — full file will be processed.';
+            }
+        }
+
+        /* -----------------------------
+           Playback controls
+           ----------------------------- */
+        $('playRaw').addEventListener('click', async () => {
+            if (!audioBuffer) return alert('Load an audio file first.');
+            stopAll();
+            // use wavesurfer playback for raw
+            wavesurfer.play();
+        });
+        $('stopBtn').addEventListener('click', () => stopAll());
+
+        function stopAll() {
+            try { wavesurfer.stop(); } catch (e) { }
+            if (playingSource) {
+                try { playingSource.stop(); } catch (e) { }
+                playingSource = null;
+            }
+        }
+
+        /* -----------------------------
+           Preview processed audio (in realtime)
+           ----------------------------- */
+        $('playProcessed').addEventListener('click', async () => {
+            if (!audioBuffer) return alert('Load audio first.');
+            stopAll();
+            document.getElementById('status').textContent = 'Rendering audio for preview...';
+            // if we have a cached processedBuffer and same params, we could reuse - skipping cache logic for simplicity
+            const buf = await renderProcessedToAudioBuffer();
+            if (!buf) { document.getElementById('status').textContent = 'Processing failed.'; return; }
+
+
+            // create a realtime AudioContext source and play it
+            // if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            // const src = audioContext.createBufferSource();
+            // src.buffer = buf;
+
+            // create/resume a realtime AudioContext for playback
+            if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioContext.state === 'suspended') {
+                try { await audioContext.resume(); } catch (e) { console.warn('AudioContext resume failed:', e); }
+            }
+            const src = audioContext.createBufferSource();
+            src.buffer = buf;
+
+
+
+            src.connect(audioContext.destination);
+            src.start(0);
+            playingSource = src;
+            document.getElementById('status').textContent = 'Playing processed audio.';
+            src.onended = () => { playingSource = null; document.getElementById('status').textContent = 'Playback finished.'; };
+        });
+
+        /* -----------------------------
+           Download processed audio as WAV
+           ----------------------------- */
+        $('downloadBtn').addEventListener('click', async () => {
+            if (!audioBuffer) return alert('Load audio first.');
+            $('downloadBtn').disabled = true;
+            $('downloadBtn').textContent = 'Processing...';
+            document.getElementById('status').textContent = 'Rendering processed audio (this may take a few seconds)...';
+            try {
+                const buf = await renderProcessedToAudioBuffer();
+                const wavBlob = audioBufferToWavBlob(buf);
+                const url = URL.createObjectURL(wavBlob);
+                const a = document.createElement('a');
+                a.href = url;
+
+                const name = (fileInput.files && fileInput.files[0] && fileInput.files[0].name) ? fileInput.files[0].name.replace(/\.[^/.]+$/, '') : 'processed';
+                a.download = name + '_processed.wav';
+                a.click();
+                document.getElementById('status').textContent = 'Download ready.';
+            } catch (e) {
+                console.error(e);
+                document.getElementById('status').textContent = 'Error while processing: ' + e.message;
+                alert('Processing failed: ' + e.message);
+            } finally {
+                $('downloadBtn').disabled = false;
+                $('downloadBtn').textContent = 'Process & Download WAV';
+            }
+        });
+
+        /* -----------------------------
+           Main render pipeline (Offline processing)
+           - Build an OfflineAudioContext chain matching user controls
+           - Two pitch strategies:
+               1) playbackRate method (resample)
+               2) granular method (custom JS, preserves duration mostly)
+           - Apply speed, gain, EQ, reverb
+           ----------------------------- */
+
+        function semitonesToRate(st) {
+            return Math.pow(2, st / 12);
+        }
+
+        async function renderProcessedToAudioBuffer() {
+            // Determine range to process
+            const sr = audioBuffer.sampleRate;
+            const fullStart = region ? Math.max(0, region.start) : 0;
+            const fullEnd = region ? Math.min(region.end, audioBuffer.duration) : audioBuffer.duration;
+            const segmentLength = Math.max(0.001, fullEnd - fullStart);
+            const startSample = Math.floor(fullStart * sr);
+            const lengthSamples = Math.floor(segmentLength * sr);
+
+            // extract a new AudioBuffer with the selected region
+            const channels = audioBuffer.numberOfChannels;
+
+
+            // const segment = (() => {
+            //     const off = new OfflineAudioContext(channels, lengthSamples, sr);
+            //     const newBuf = off.createBuffer(channels, lengthSamples, sr);
+            //     for (let ch = 0; ch < channels; ch++) {
+            //         const data = audioBuffer.getChannelData(ch).subarray(startSample, startSample + lengthSamples);
+            //         newBuf.copyToChannel(new Float32Array(data), ch, 0);
+            //     }
+            //     return newBuf;
+            // })();
+
+            // create a true AudioBuffer for the selected segment (no extra OfflineAudioContext)
+            const segment = new AudioBuffer({ length: lengthSamples, numberOfChannels: channels, sampleRate: sr });
+            for (let ch = 0; ch < channels; ch++) {
+                const data = audioBuffer.getChannelData(ch).subarray(startSample, startSample + lengthSamples);
+                segment.copyToChannel(data, ch, 0);
+            }
+
+
+            // apply speed first for playback method (playback affects duration)
+            const desiredSpeed = Number(speed.value);
+
+            const pitchSt = Number(pitch.value);
+            const method = pitchMethod.value;
+
+            if (method === 'playback') {
+                // 1) playback rate: adjust playback rate (resample) and then apply EQ/gain/reverb on OfflineAudioContext
+
+                // const rate = semitonesToRate(pitchSt) * (1 / desiredSpeed); // combine pitch and user speed
+                // combine pitch and user speed: multiply so speed slider >1 increases playback rate
+                const rate = semitonesToRate(pitchSt) * desiredSpeed;
+
+                // Resample by playing the buffer at playbackRate into an OfflineAudioContext
+                // New length = Math.floor(segment.length / rate)
+                const newLength = Math.max(1, Math.floor(segment.length / rate));
+                const offline = new OfflineAudioContext(channels, newLength, sr);
+                const src = offline.createBufferSource();
+                src.buffer = segment;
+                src.playbackRate.value = rate;
+                // processing nodes
+                const gainNode = offline.createGain();
+                gainNode.gain.value = dbToGain(Number(gain.value));
+                const lowShelf = offline.createBiquadFilter();
+                lowShelf.type = 'lowshelf';
+                lowShelf.frequency.value = 250;
+                lowShelf.gain.value = Number(bass.value);
+                const highShelf = offline.createBiquadFilter();
+                highShelf.type = 'highshelf';
+                highShelf.frequency.value = 4000;
+                highShelf.gain.value = Number(treble.value);
+                // reverb (convolver) - generate impulse
+                const convolver = offline.createConvolver();
+                convolver.buffer = makeImpulseBuffer(offline, Number(reverbLen.value), Number(reverb.value));
+
+                // connect: src -> lowShelf -> highShelf -> gain -> convolver -> dest
+                src.connect(lowShelf);
+                lowShelf.connect(highShelf);
+                highShelf.connect(gainNode);
+                gainNode.connect(convolver);
+                convolver.connect(offline.destination);
+                src.start(0);
+                const rendered = await offline.startRendering();
+                processedBufferCache = rendered;
+                return rendered;
+            } else {
+                // granular approach - try to preserve duration
+
+                const granular = await granularPitchShift(segment, pitchSt);
+                // after granular, apply EQ/gain/reverb via OfflineAudioContext pass-through
+                const outLength = granular.length;
+                const offline = new OfflineAudioContext(granular.numberOfChannels, outLength, granular.sampleRate);
+                const src = offline.createBufferSource();
+                src.buffer = granular;
+                const gainNode = offline.createGain();
+                gainNode.gain.value = dbToGain(Number(gain.value));
+                const lowShelf = offline.createBiquadFilter();
+                lowShelf.type = 'lowshelf';
+                lowShelf.frequency.value = 250;
+                lowShelf.gain.value = Number(bass.value);
+                const highShelf = offline.createBiquadFilter();
+                highShelf.type = 'highshelf';
+                highShelf.frequency.value = 4000;
+                highShelf.gain.value = Number(treble.value);
+                const convolver = offline.createConvolver();
+                convolver.buffer = makeImpulseBuffer(offline, Number(reverbLen.value), Number(reverb.value));
+
+                src.connect(lowShelf);
+                lowShelf.connect(highShelf);
+                highShelf.connect(gainNode);
+                gainNode.connect(convolver);
+                convolver.connect(offline.destination);
+                src.start(0);
+                const rendered = await offline.startRendering();
+                processedBufferCache = rendered;
+                return rendered;
+            }
+        }
+
+        /* -----------------------------
+           Helpers: DB <-> Gain
+           ----------------------------- */
+        function dbToGain(db) {
+            return Math.pow(10, db / 20);
+        }
+
+        /* -----------------------------
+           Make a small impulse buffer for fake reverb
+           lengthMs: ms, wet: 0..1
+           ----------------------------- */
+        function makeImpulseBuffer(context, lengthMs, wet) {
+            const sr = context.sampleRate;
+            const length = Math.max(1, Math.floor((lengthMs / 1000) * sr));
+            const numChannels = 2;
+            const buffer = context.createBuffer(numChannels, length, sr);
+            for (let ch = 0; ch < numChannels; ch++) {
+                const data = buffer.getChannelData(ch);
+                for (let i = 0; i < length; i++) {
+                    // exponential decay noise
+                    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2.5) * wet;
+                }
+            }
+            return buffer;
+        }
+
+        /* -----------------------------
+           Granular pitch shifting (client-side JS)
+           - best-effort; optimized for clarity not perf
+           - input: AudioBuffer, semitones (integer)
+           - returns: new AudioBuffer (same sampleRate, same duration approx)
+           ----------------------------- */
+        async function granularPitchShift(buffer, semitones) {
+            // Basic parameters
+            const sr = buffer.sampleRate;
+            const grainMs = 80; // grain size in ms
+            const grainSize = Math.floor((grainMs / 1000) * sr);
+            const hopFactor = 0.5;
+            const hop = Math.floor(grainSize * hopFactor);
+            const rate = semitonesToRate(semitones);
+
+            const numChannels = buffer.numberOfChannels;
+            const inLen = buffer.length;
+            const outLen = inLen; // preserve duration
+            // prepare channel arrays
+            const inChannels = [];
+            for (let ch = 0; ch < numChannels; ch++) inChannels.push(buffer.getChannelData(ch));
+            const outChannels = new Array(numChannels).fill(0).map(() => new Float32Array(outLen + grainSize * 2));
+
+            // Hann window
+            // const window = new Float32Array(grainSize);
+            // for (let i = 0; i < grainSize; i++) window[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (grainSize - 1)));
+
+            // GEMINI
+            // Hann window
+            const hannWindow = new Float32Array(grainSize); // Renamed variable
+            for (let i = 0; i < grainSize; i++) hannWindow[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (grainSize - 1)));
+
+
+            // For each grain position in input, extract, resample, write to output
+            for (let pos = 0; pos < inLen; pos += hop) {
+                for (let ch = 0; ch < numChannels; ch++) {
+                    const grain = new Float32Array(grainSize);
+                    for (let i = 0; i < grainSize; i++) {
+                        const idx = pos + i;
+                        grain[i] = (idx < inChannels[ch].length) ? inChannels[ch][idx] : 0;
+                        grain[i] *= window[i];
+                    }
+                    // resample grain by rate (simple linear)
+                    const resampledLength = Math.max(1, Math.floor(grainSize / rate));
+                    const resampled = new Float32Array(resampledLength);
+                    for (let i = 0; i < resampledLength; i++) {
+                        const srcIdx = i * (grainSize / resampledLength);
+
+                        const i0 = Math.floor(srcIdx);
+                        const i1 = Math.min(grainSize - 1, i0 + 1);
+                        const f = srcIdx - i0;
+                        resampled[i] = grain[i0] * (1 - f) + grain[i1] * f;
+                    }
+                    // overlap-add to output at same pos (attempt to preserve duration)
+                    for (let i = 0; i < resampled.length; i++) {
+                        const widx = pos + i;
+                        if (widx < outChannels[ch].length) {
+                            const winIdx = Math.floor((i / resampled.length) * (window.length - 1));
+                            outChannels[ch][widx] += resampled[i] * window[winIdx];
+                        }
+                    }
+                }
+            }
+
+            // normalize (avoid clipping)
+            let max = 0;
+            for (let ch = 0; ch < numChannels; ch++) {
+                for (let i = 0; i < outLen; i++) max = Math.max(max, Math.abs(outChannels[ch][i]));
+            }
+            if (max > 1e-8 && max > 1) {
+                for (let ch = 0; ch < numChannels; ch++) {
+                    for (let i = 0; i < outLen; i++) outChannels[ch][i] /= max;
+                }
+            }
+
+            // build AudioBuffer
+            const offCtx = new OfflineAudioContext(numChannels, outLen, sr);
+            const newBuf = offCtx.createBuffer(numChannels, outLen, sr);
+            for (let ch = 0; ch < numChannels; ch++) {
+                newBuf.copyToChannel(outChannels[ch].subarray(0, outLen), ch, 0);
+            }
+            return newBuf;
+        }
+
+        /* -----------------------------
+           WAV encoder: AudioBuffer -> WAV Blob (16-bit PCM)
+           ----------------------------- */
+        function audioBufferToWavBlob(audioBuffer) {
+            const numChannels = audioBuffer.numberOfChannels;
+            const sampleRate = audioBuffer.sampleRate;
+            const length = audioBuffer.length * numChannels * 2 + 44;
+            const buffer = new ArrayBuffer(length);
+            const view = new DataView(buffer);
+
+            function writeString(view, offset, string) {
+                for (let i = 0; i < string.length; i++) view.setUint8(offset + i, string.charCodeAt(i));
+            }
+
+            writeString(view, 0, 'RIFF');
+            view.setUint32(4, 36 + audioBuffer.length * numChannels * 2, true);
+            writeString(view, 8, 'WAVE');
+            writeString(view, 12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true); // PCM
+            view.setUint16(22, numChannels, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * numChannels * 2, true);
+            view.setUint16(32, numChannels * 2, true);
+            view.setUint16(34, 16, true);
+            writeString(view, 36, 'data');
+            view.setUint32(40, audioBuffer.length * numChannels * 2, true);
+
+            // interleave channels
+            //     let offset = 44;
+            //     for (let i = 0; i < audioBuffer.length; i++) {
+            //         for (let ch = 0; ch < numChannels; ch++) {
+            //             let s = Math.max(-1, Math.min(1, audioBuffer.getChannelData(ch)[i] || 0));
+            //             s = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            //             view.setInt16(offset, s, true);
+            //             offset += 2;
+            //         }
+            //     }
+            //     return new Blob([view], { type: 'audio/wav' });
+            // 
+
+            // interleave channels (optimized)
+            let offset = 44;
+            const len = audioBuffer.length;
+
+            // cache channel arrays once to avoid repeated lookups
+            const channelData = [];
+            for (let ch = 0; ch < numChannels; ch++) {
+                channelData[ch] = audioBuffer.getChannelData(ch);
+            }
+
+            for (let i = 0; i < len; i++) {
+                for (let ch = 0; ch < numChannels; ch++) {
+                    let s = channelData[ch][i] || 0;
+                    s = Math.max(-1, Math.min(1, s));
+                    s = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    view.setInt16(offset, s, true);
+                    offset += 2;
+                }
+            }
+
+            return new Blob([view], { type: 'audio/wav' });
+        }
+
+
+
+        /* -----------------------------
+           Utility: stop playback when page hidden or navigation
+           ----------------------------- */
+        window.addEventListener('beforeunload', () => stopAll());
+
+        /* -----------------------------
+           Done
+           ----------------------------- */
+
+        console.log('WaveSurfer:', typeof WaveSurfer);
+
+
+        // function initWave() {
+        //     // const regions = RegionsPlugin.create() 
+        //     wavesurfer = WaveSurfer.create({
+        //         container: '#wave',
+        //         waveColor: '#2b6cb0',
+        //         progressColor: '#06b6d4',
+        //         backend: 'WebAudio',
+        //         barWidth: 4,
+        //         height: 100,
+        //         responsive: true,
+        //         normalize: true,
+        //         plugins: [
+        //             WaveSurfer.Regions.create({})
+        //         ]
+        //     });
+
+        //     wavesurfer.on('region-created', (r) => {
+        //         // keep only one region at a time
+        //         if (region && region.id !== r.id) {
+        //             region.remove();
+        //         }
+        //         region = r;
+        //         updateRegionInfo();
+        //         r.on('update-end', updateRegionInfo);
+        //         r.on('remove', () => { region = null; updateRegionInfo(); });
+        //     });
+
+        //     wavesurfer.on('ready', () => {
+        //         document.getElementById('status').textContent = 'File loaded. Duration: ' + wavesurfer.getDuration().toFixed(2) + ' s';
+        //         processedBufferCache = null;
+        //         region = null;
+        //         updateRegionInfo();
+        //     });
+        // }
+
+
+        
+        // GEMINI
+        function initWave() {
+            // 1. Create plugin instance first
+            const wsRegions = WaveSurfer.Regions.create();
+
+            wavesurfer = WaveSurfer.create({
+                container: '#wave',
+                waveColor: '#2b6cb0',
+                progressColor: '#06b6d4',
+                barWidth: 4,
+                height: 100,
+                responsive: true,
+                normalize: true,
+                plugins: [wsRegions] // 2. Pass instance here
+            });
+
+            // 3. Attach event to the PLUGIN instance
+            wsRegions.on('region-created', (r) => {
+                if (region && region.id !== r.id) {
+                    region.remove();
+                }
+                region = r;
+                updateRegionInfo();
+                r.on('update-end', updateRegionInfo);
+                r.on('remove', () => { region = null; updateRegionInfo(); });
+            });
+
+            wavesurfer.on('ready', () => {
+                document.getElementById('status').textContent = 'File loaded. Duration: ' + wavesurfer.getDuration().toFixed(2) + ' s';
+                processedBufferCache = null;
+                region = null;
+                updateRegionInfo();
+            });
+        }
+
+
+        window.addEventListener('DOMContentLoaded', initWave);
+
+    </script>
+
+
+    <script>
+        /* ---------- tiny IndexedDB helper ---------- */
+        function openDb() {
+            return new Promise((res, rej) => {
+                const r = indexedDB.open('mini-audio-db', 1);
+                r.onupgradeneeded = () => {
+                    r.result.createObjectStore('files');
+                    r.result.createObjectStore('clipboard');
+                };
+                r.onsuccess = () => res(r.result);
+                r.onerror = () => rej(r.error);
+            });
+        }
+        async function idbPut(store, key, val) {
+            const db = await openDb();
+            return new Promise((res, rej) => {
+                const tx = db.transaction(store, 'readwrite');
+                tx.objectStore(store).put(val, key);
+                tx.oncomplete = () => res();
+                tx.onerror = () => rej(tx.error);
+            });
+        }
+        async function idbGet(store, key) {
+            const db = await openDb();
+            return new Promise((res, rej) => {
+                const tx = db.transaction(store, 'readonly');
+                const rq = tx.objectStore(store).get(key);
+                rq.onsuccess = () => res(rq.result);
+                rq.onerror = () => rej(rq.error);
+            });
+        }
+
+        // const fileInputAdvanced = document.getElementById('fileInputAdvanced');
+        let currentFile = null;
+        fileInput.addEventListener('change', async (ev) => {
+            const f = ev.target.files && ev.target.files[0];
+            if (!f) return;
+            currentFile = f;
+            // store original file blob in IndexedDB under key 'current'
+            await idbPut('files', 'current', await f.arrayBuffer()); // store ArrayBuffer
+            // optional: store mime and name meta
+            await idbPut('files', 'current.meta', { name: f.name, type: f.type });
+            console.log('file saved to IDB');
+        });
+
+        // advanced edit button: save if needed then navigate
+        document.getElementById('advancedBtn').addEventListener('click', async () => {
+            const overlay = document.getElementById('page-fade');
+            // if no file uploaded, warn
+            if (!currentFile) {
+                // try to see if an existing file exists
+                const existing = await idbGet('files', 'current');
+                if (!existing) return alert('Upload a file first (main page).');
+            }
+            // show fade
+            overlay.classList.add('visible');
+            // small delay to show fade then navigate 
+            setTimeout(() => { location.href = 'editor.html'; }, 220);
+        });
+    </script>
+</body>
+
+</html>
